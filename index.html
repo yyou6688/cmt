@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>迪家评论库 · 短语管理与版本中心</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            brand: {
+              500: '#ec4899',
+              600: '#db2777',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    /* 严格防 iOS / iPadOS 输入框聚焦自动放大，保证字号 >= 16px */
+    input, textarea, select {
+      font-size: 16px !important;
+    }
+    body {
+      font-size: 16px;
+      -webkit-tap-highlight-color: transparent;
+    }
+    /* 自定义滚动条 */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #475569;
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen flex flex-col pb-24">
+
+  <!-- 顶部导航栏 -->
+  <header class="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-4 py-3 flex items-center justify-between">
+    <div class="flex items-center gap-2">
+      <span class="text-xl">👑</span>
+      <div>
+        <h1 class="font-bold text-lg leading-tight text-white">迪家评论库</h1>
+        <p id="syncStatusText" class="text-xs text-slate-400">本地就绪 · 未配置云端</p>
+      </div>
+    </div>
+    <div class="flex items-center gap-2">
+      <button onclick="openModal('syncModal')" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-medium border border-slate-700 flex items-center gap-1.5 active:scale-95 transition">
+        <span>☁️</span>
+        <span class="hidden sm:inline">云同步</span>
+      </button>
+      <button onclick="openSaveVersionModal()" class="px-3.5 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white text-sm font-bold shadow-lg shadow-pink-600/20 active:scale-95 transition">
+        💾 保存版本
+      </button>
+    </div>
+  </header>
+
+  <!-- 撤销操作浮动条 -->
+  <div id="undoToast" class="hidden fixed bottom-20 left-4 right-4 z-50 max-w-md mx-auto bg-slate-800 border border-pink-500/50 text-white px-4 py-3 rounded-2xl shadow-2xl flex items-center justify-between">
+    <span id="undoMessage" class="text-sm">已执行操作</span>
+    <button onclick="triggerUndo()" class="px-3 py-1.5 bg-pink-600 rounded-lg text-sm font-bold ml-3 active:scale-95">撤销</button>
+  </div>
+
+  <!-- 主内容区：Tab 1 短语库管理 -->
+  <main id="tab-manage" class="flex-1 max-w-4xl w-full mx-auto px-4 pt-4 space-y-4">
+    
+    <!-- 统计与快捷工具栏 -->
+    <div class="grid grid-cols-3 gap-2.5">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3 text-center">
+        <div id="statCategories" class="text-xl font-bold text-pink-400">0 / 0</div>
+        <div class="text-xs text-slate-400 mt-0.5">大栏 / 小栏</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3 text-center">
+        <div id="statTotalPhrases" class="text-xl font-bold text-emerald-400">0</div>
+        <div class="text-xs text-slate-400 mt-0.5">有效短语数</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3 text-center">
+        <div id="statPraised" class="text-xl font-bold text-amber-400">0</div>
+        <div class="text-xs text-slate-400 mt-0.5">⭐ 被表扬过</div>
+      </div>
+    </div>
+
+    <!-- 搜索与筛选 -->
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-3">
+      <div class="flex gap-2">
+        <input id="searchInput" type="text" oninput="renderPhrases()" placeholder="搜索短语关键词..." class="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white placeholder-slate-500 focus:outline-none focus:border-pink-500" />
+        <select id="filterTag" onchange="renderPhrases()" class="bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-slate-200 focus:outline-none focus:border-pink-500">
+          <option value="all">全部状态</option>
+          <option value="praised">⭐ 被表扬</option>
+          <option value="normal">普通</option>
+          <option value="archived">📦 已归档</option>
+          <option value="over50">⚠️ 超50字</option>
+        </select>
+      </div>
+
+      <!-- 大栏目横向滚动胶囊 -->
+      <div class="flex items-center gap-2 overflow-x-auto pb-1" id="majorCategoryTabs"></div>
+
+      <!-- 小栏目横向滚动胶囊 + 栏目操作 -->
+      <div class="flex items-center gap-2 overflow-x-auto pb-1 border-t border-slate-800/80 pt-2.5" id="minorCategoryTabs"></div>
+    </div>
+
+    <!-- 当前栏目操作头 -->
+    <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/60 border border-slate-800/80 rounded-2xl px-4 py-3">
+      <div>
+        <div class="flex items-center gap-2">
+          <h2 id="currentCategoryTitle" class="font-bold text-base text-white">全部短语</h2>
+          <span id="currentCategoryBadge" class="text-xs px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">0条</span>
+        </div>
+        <p id="scriptAliasHint" class="text-xs text-slate-400 mt-0.5">脚本识别名：-</p>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button onclick="openBatchAddModal()" class="px-3 py-2 rounded-xl bg-emerald-600/20 text-emerald-300 border border-emerald-600/40 text-sm font-medium active:scale-95">
+          ➕ 批量添加
+        </button>
+        <button onclick="deduplicateCurrent()" class="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 border border-slate-700 text-sm font-medium active:scale-95">
+          🧹 一键去重
+        </button>
+        <button onclick="triggerGeneratePlaceholder()" class="px-3 py-2 rounded-xl bg-pink-600/20 text-pink-300 border border-pink-500/40 text-sm font-medium active:scale-95">
+          ✨ 换新生成
+        </button>
+      </div>
+    </div>
+
+    <!-- 短语列表 -->
+    <div id="phraseListContainer" class="space-y-2.5"></div>
+  </main>
+
+  <!-- 主内容区：Tab 2 导入与导出 -->
+  <main id="tab-io" class="hidden flex-1 max-w-4xl w-full mx-auto px-4 pt-4 space-y-4">
+    <!-- 导出卡片 -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="font-bold text-lg">📤 导出短语库（适配脚本格式）</h2>
+        <span class="text-xs text-slate-400">UTF-8 标准格式</span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-sm text-slate-400 mb-1">导出范围</label>
+          <select id="exportScope" onchange="updateExportPreview()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white">
+            <option value="all">全部大栏目与小栏目</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-sm text-slate-400 mb-1">导出格式</label>
+          <select id="exportFormat" onchange="updateExportPreview()" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white">
+            <option value="txt">脚本专用 .txt（@大栏目 / #小栏目）</option>
+            <option value="json">完整备份 .json（含标签与使用记录）</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <input type="checkbox" id="excludeArchived" checked onchange="updateExportPreview()" class="w-5 h-5 accent-pink-600 rounded" />
+        <label for="excludeArchived" class="text-sm text-slate-300">导出 txt 时自动排除「已归档/已过期」短语</label>
+      </div>
+
+      <div>
+        <div class="flex justify-between items-center mb-1">
+          <span class="text-xs text-slate-400">预览内容（共 <span id="exportCharCount">0</span> 字符）</span>
+          <span class="text-xs text-pink-400">iPad 推荐直接点「一键复制」</span>
+        </div>
+        <textarea id="exportPreview" readonly rows="8" class="w-full bg-slate-950 border border-slate-800 rounded-xl p-3 text-slate-300 font-mono text-sm leading-relaxed"></textarea>
+      </div>
+
+      <div class="grid grid-cols-2 gap-3">
+        <button onclick="copyExportText()" class="py-3 px-4 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-bold text-base shadow-lg shadow-pink-600/20 active:scale-95 transition">
+          📋 一键复制文本
+        </button>
+        <button onclick="downloadExportFile()" class
