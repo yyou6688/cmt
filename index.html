@@ -175,4 +175,914 @@
         <button onclick="copyExportText()" class="py-3 px-4 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-bold text-base shadow-lg shadow-pink-600/20 active:scale-95 transition">
           📋 一键复制文本
         </button>
-        <button onclick="downloadExportFile()" class
+        <button onclick="downloadExportFile()" class="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-base border border-slate-700 active:scale-95 transition">
+          ⬇️ 下载文件
+        </button>
+      </div>
+    </section>
+
+    <!-- 导入卡片 -->
+    <section class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
+      <h2 class="font-bold text-lg">📥 导入短语库（支持 .txt 与 .json）</h2>
+      
+      <div class="flex flex-wrap gap-3 items-center">
+        <label class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sm font-medium cursor-pointer active:scale-95">
+          📂 选择本地文件 (.txt / .json)
+          <input type="file" id="importFileInput" accept=".txt,.json" onchange="handleFileUpload(event)" class="hidden" />
+        </label>
+        <span class="text-xs text-slate-400">或直接在下方粘贴文本内容：</span>
+      </div>
+
+      <textarea id="importTextArea" rows="6" placeholder="粘贴符合 @大栏目 / #小栏目 格式的 txt 内容，或 json 备份内容..." class="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white placeholder-slate-500"></textarea>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-sm text-slate-400 mb-1">导入方式</label>
+          <select id="importMode" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white">
+            <option value="merge">合并导入（自动去重，仅新增）</option>
+            <option value="overwrite">覆盖导入（清空目标后写入）</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-sm text-slate-400 mb-1">导入目标位置</label>
+          <select id="importTarget" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white">
+            <option value="auto">按文件内的 @大栏目 / #小栏目 自动归类</option>
+          </select>
+        </div>
+      </div>
+
+      <button onclick="executeImport()" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-base shadow-lg shadow-emerald-600/20 active:scale-95 transition">
+        🚀 执行导入并统计新增
+      </button>
+    </section>
+  </main>
+
+  <!-- 主内容区：Tab 3 历史版本与对比 -->
+  <main id="tab-versions" class="hidden flex-1 max-w-4xl w-full mx-auto px-4 pt-4 space-y-4">
+    <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="font-bold text-lg">🕒 历史版本库</h2>
+        <p class="text-xs text-slate-400 mt-0.5">每次保存都会生成快照，支持与当前版本对比新增/删除内容及一键回滚</p>
+      </div>
+      <button onclick="openSaveVersionModal()" class="px-4 py-2.5 rounded-xl bg-pink-600 text-white font-bold text-sm active:scale-95">
+        + 立即保存当前快照
+      </button>
+    </div>
+
+    <div id="versionListContainer" class="space-y-3"></div>
+  </main>
+
+  <!-- 底部导航 Tab 栏 -->
+  <nav class="fixed bottom-0 left-0 right-0 z-30 bg-slate-900/95 backdrop-blur border-t border-slate-800 px-2 py-1.5">
+    <div class="max-w-4xl mx-auto grid grid-cols-3 gap-1">
+      <button onclick="switchTab('manage')" id="nav-manage" class="py-2 rounded-xl flex flex-col items-center justify-center text-pink-400 bg-pink-500/10 font-bold">
+        <span class="text-lg">📚</span>
+        <span class="text-xs mt-0.5">短语库管理</span>
+      </button>
+      <button onclick="switchTab('io')" id="nav-io" class="py-2 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-slate-200">
+        <span class="text-lg">⇄</span>
+        <span class="text-xs mt-0.5">导入 / 导出</span>
+      </button>
+      <button onclick="switchTab('versions')" id="nav-versions" class="py-2 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-slate-200">
+        <span class="text-lg">🕰️</span>
+        <span class="text-xs mt-0.5">历史版本</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- 弹窗 1：批量添加短语 / 新建栏目 -->
+  <div id="batchAddModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-slate-900 border border-slate-700 w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex justify-between items-center">
+        <h3 class="font-bold text-lg">➕ 批量添加短语 / 栏目</h3>
+        <button onclick="closeModal('batchAddModal')" class="p-2 text-slate-400 hover:text-white text-xl">✕</button>
+      </div>
+      
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">大栏目名称（可输入新名称）</label>
+          <input id="addMajorInput" list="majorDatalist" type="text" placeholder="如：氛围1" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white" />
+          <datalist id="majorDatalist"></datalist>
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">小栏目名称（可输入新名称）</label>
+          <input id="addMinorInput" list="minorDatalist" type="text" placeholder="如：开播问候" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-white" />
+          <datalist id="minorDatalist"></datalist>
+        </div>
+      </div>
+
+      <div>
+        <div class="flex justify-between text-xs text-slate-400 mb-1">
+          <span>每行一条短语（自动去除空行与重复项）</span>
+          <span>建议 ≤ 50字</span>
+        </div>
+        <textarea id="batchAddTextarea" rows="7" placeholder="这局节奏太绝了，看得气血都上来了&#10;迪迪稳住，我们都在，慢慢来不着急&#10;反超啦！这股不服输的劲儿真的太圈粉了" class="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white"></textarea>
+      </div>
+
+      <div class="flex gap-3">
+        <button onclick="closeModal('batchAddModal')" class="flex-1 py-3 rounded-xl bg-slate-800 text-slate-300 font-bold">取消</button>
+        <button onclick="confirmBatchAdd()" class="flex-1 py-3 rounded-xl bg-pink-600 text-white font-bold">确认入库</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 2：保存新版本 -->
+  <div id="saveVersionModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-slate-900 border border-slate-700 w-full max-w-md rounded-t-3xl sm:rounded-3xl p-5 space-y-4">
+      <div class="flex justify-between items-center">
+        <h3 class="font-bold text-lg">💾 保存版本快照</h3>
+        <button onclick="closeModal('saveVersionModal')" class="p-2 text-slate-400 hover:text-white text-xl">✕</button>
+      </div>
+      <div>
+        <label class="block text-sm text-slate-400 mb-1.5">版本备注（可选）</label>
+        <input id="versionNoteInput" type="text" placeholder="例如：晚场PK前更新拉票1、新增反超短语" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-3 text-white" />
+      </div>
+      <div class="flex items-center gap-2">
+        <input type="checkbox" id="syncToGithubOnSave" checked class="w-5 h-5 accent-pink-600 rounded" />
+        <label for="syncToGithubOnSave" class="text-sm text-slate-300">同时推送到 GitHub 云端（如已配置）</label>
+      </div>
+      <div class="flex gap-3">
+        <button onclick="closeModal('saveVersionModal')" class="flex-1 py-3 rounded-xl bg-slate-800 text-slate-300 font-bold">取消</button>
+        <button onclick="confirmSaveVersion()" class="flex-1 py-3 rounded-xl bg-pink-600 text-white font-bold">保存并生成版本</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗 3：版本对比 (Diff) -->
+  <div id="diffModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-slate-900 border border-slate-700 w-full max-w-2xl rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[85vh] flex flex-col">
+      <div class="flex justify-between items-center">
+        <h3 id="diffModalTitle" class="font-bold text-lg">🔍 版本差异对比</h3>
+        <button onclick="closeModal('diffModal')" class="p-2 text-slate-400 hover:text-white text-xl">✕</button>
+      </div>
+      <div id="diffContent" class="flex-1 overflow-y-auto space-y-3 text-sm"></div>
+      <button onclick="closeModal('diffModal')" class="w-full py-3 rounded-xl bg-slate-800 text-white font-bold">关闭</button>
+    </div>
+  </div>
+
+  <!-- 弹窗 4：GitHub 云端多设备同步设置 -->
+  <div id="syncModal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div class="bg-slate-900 border border-slate-700 w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex justify-between items-center">
+        <h3 class="font-bold text-lg">☁️ GitHub 多设备云同步</h3>
+        <button onclick="closeModal('syncModal')" class="p-2 text-slate-400 hover:text-white text-xl">✕</button>
+      </div>
+      <p class="text-xs text-slate-400 leading-relaxed">
+        填入你的 GitHub Personal Access Token（仅需勾选 <code class="text-pink-400">gist</code> 权限）和 Gist ID。密钥仅保存在本机浏览器本地，不会写入代码。
+      </p>
+      <div class="space-y-3">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">GitHub Token (ghp_...)</label>
+          <input id="ghTokenInput" type="password" placeholder="ghp_xxxxxxxxxxxxxxxxxxxx" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Gist ID（首次使用留空，点击「推送到云端」会自动创建）</label>
+          <input id="ghGistIdInput" type="text" placeholder="留空自动新建，或填入另一台设备的 Gist ID" class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-white" />
+        </div>
+      </div>
+      <div class="grid grid-cols-2 gap-3 pt-2">
+        <button onclick="pullFromGithub()" class="py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold border border-slate-700 active:scale-95">
+          ⬇️ 从云端拉取覆盖
+        </button>
+        <button onclick="pushToGithub()" class="py-3 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-bold active:scale-95">
+          ⬆️ 保存配置并推送
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ================= 数据模型与初始化 =================
+    const STORAGE_KEY = 'didi_phrase_db_v1';
+    const VERSIONS_KEY = 'didi_phrase_versions_v1';
+    const GH_CONFIG_KEY = 'didi_gh_sync_config_v1';
+
+    // 默认初始化结构（贴合你的 5 个大栏目）
+    const defaultData = {
+      updatedAt: new Date().toISOString(),
+      items: [
+        { id: '1', major: '氛围1', minor: '开播与日常', text: '这局节奏太绝了，看得气血都上来了', tag: 'praised', lastUsed: '2026-12-09' },
+        { id: '2', major: '氛围1', minor: '开播与日常', text: '先照顾好自己，开心看直播最重要', tag: 'normal', lastUsed: '' },
+        { id: '3', major: '关注', minor: '无属性', text: '谢谢哥姐的豪气出手，姐妹们一起把关注点一点呀', tag: 'normal', lastUsed: '' },
+        { id: '4', major: '拉票1', minor: 'PK鼓劲', text: '迪迪稳住，我们都在，慢慢来不着急', tag: 'praised', lastUsed: '2026-12-08' },
+        { id: '5', major: '打榜', minor: '反超庆祝', text: '反超啦！这股不服输的劲儿真的太圈粉了', tag: 'normal', lastUsed: '' },
+        { id: '6', major: '感谢1', minor: '无属性', text: '你已经很棒了，能占榜就是最大的支持，谢谢支持迪迪', tag: 'praised', lastUsed: '2026-12-09' }
+      ]
+    };
+
+    let db = JSON.parse(localStorage.getItem(STORAGE_KEY)) || defaultData;
+    let versions = JSON.parse(localStorage.getItem(VERSIONS_KEY)) || [];
+    let selectedMajor = 'ALL';
+    let selectedMinor = 'ALL';
+    let undoStack = null;
+    let undoTimer = null;
+
+    function saveLocal() {
+      db.updatedAt = new Date().toISOString();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(db));
+      refreshAllViews();
+    }
+
+    function pushUndo(message, previousItems) {
+      undoStack = JSON.parse(JSON.stringify(previousItems));
+      const toast = document.getElementById('undoToast');
+      document.getElementById('undoMessage').textContent = message;
+      toast.classList.remove('hidden');
+      clearTimeout(undoTimer);
+      undoTimer = setTimeout(() => {
+        toast.classList.add('hidden');
+        undoStack = null;
+      }, 6000);
+    }
+
+    function triggerUndo() {
+      if (!undoStack) return;
+      db.items = undoStack;
+      undoStack = null;
+      document.getElementById('undoToast').classList.add('hidden');
+      saveLocal();
+    }
+
+    // ================= 栏目与列表渲染 =================
+    function getCategoryTree() {
+      const tree = {};
+      db.items.forEach(item => {
+        if (!tree[item.major]) tree[item.major] = new Set();
+        tree[item.major].add(item.minor);
+      });
+      return tree;
+    }
+
+    function refreshAllViews() {
+      const tree = getCategoryTree();
+      const majors = Object.keys(tree);
+      let minorCount = 0;
+      majors.forEach(m => minorCount += tree[m].size);
+
+      // 统计卡片
+      const activeItems = db.items.filter(i => i.tag !== 'archived');
+      document.getElementById('statCategories').textContent = `${majors.length} / ${minorCount}`;
+      document.getElementById('statTotalPhrases').textContent = activeItems.length;
+      document.getElementById('statPraised').textContent = db.items.filter(i => i.tag === 'praised').length;
+
+      // 校验当前选中的大/小栏目是否还存在
+      if (selectedMajor !== 'ALL' && !tree[selectedMajor]) selectedMajor = 'ALL';
+      if (selectedMajor === 'ALL') {
+        selectedMinor = 'ALL';
+      } else if (selectedMinor !== 'ALL' && !tree[selectedMajor].has(selectedMinor)) {
+        selectedMinor = 'ALL';
+      }
+
+      // 渲染大栏目胶囊
+      const majorContainer = document.getElementById('majorCategoryTabs');
+      majorContainer.innerHTML = `<button onclick="selectMajor('ALL')" class="px-3.5 py-1.5 rounded-xl text-sm font-medium shrink-0 transition ${selectedMajor === 'ALL' ? 'bg-pink-600 text-white' : 'bg-slate-800 text-slate-300'}">全部大栏</button>` +
+        majors.map(m => `<button onclick="selectMajor('${escapeHtml(m)}')" class="px-3.5 py-1.5 rounded-xl text-sm font-medium shrink-0 transition ${selectedMajor === m ? 'bg-pink-600 text-white' : 'bg-slate-800 text-slate-300'}">@${escapeHtml(m)}</button>`).join('');
+
+      // 渲染小栏目胶囊
+      const minorContainer = document.getElementById('minorCategoryTabs');
+      if (selectedMajor === 'ALL') {
+        minorContainer.innerHTML = `<span class="text-xs text-slate-500 py-1">选择上方大栏目后可筛选对应小栏目</span>`;
+      } else {
+        const minors = Array.from(tree[selectedMajor]);
+        minorContainer.innerHTML = `<button onclick="selectMinor('ALL')" class="px-3 py-1 rounded-lg text-sm shrink-0 ${selectedMinor === 'ALL' ? 'bg-slate-700 text-white font-bold' : 'bg-slate-950 text-slate-400 border border-slate-800'}">全部小栏</button>` +
+          minors.map(min => `<button onclick="selectMinor('${escapeHtml(min)}')" class="px-3 py-1 rounded-lg text-sm shrink-0 ${selectedMinor === min ? 'bg-slate-700 text-white font-bold' : 'bg-slate-950 text-slate-400 border border-slate-800'}">#${escapeHtml(min)}</button>`).join('');
+      }
+
+      // 更新导出/导入下拉框选项
+      updateSelectOptions(tree);
+      renderPhrases();
+      renderVersions();
+    }
+
+    function selectMajor(m) {
+      selectedMajor = m;
+      selectedMinor = 'ALL';
+      refreshAllViews();
+    }
+
+    function selectMinor(min) {
+      selectedMinor = min;
+      refreshAllViews();
+    }
+
+    function renderPhrases() {
+      const keyword = document.getElementById('searchInput').value.trim().toLowerCase();
+      const tagFilter = document.getElementById('filterTag').value;
+
+      // 统计小栏目重名情况（用于展示 脚本识别名：栏目·大栏目）
+      const minorOccurrences = {};
+      const tree = getCategoryTree();
+      Object.entries(tree).forEach(([maj, mins]) => {
+        mins.forEach(min => {
+          minorOccurrences[min] = (minorOccurrences[min] || 0) + 1;
+        });
+      });
+
+      const filtered = db.items.filter(item => {
+        if (selectedMajor !== 'ALL' && item.major !== selectedMajor) return false;
+        if (selectedMinor !== 'ALL' && item.minor !== selectedMinor) return false;
+        if (keyword && !item.text.toLowerCase().includes(keyword)) return false;
+        if (tagFilter === 'praised' && item.tag !== 'praised') return false;
+        if (tagFilter === 'normal' && item.tag !== 'normal') return false;
+        if (tagFilter === 'archived' && item.tag !== 'archived') return false;
+        if (tagFilter === 'over50' && item.text.length <= 50) return false;
+        return true;
+      });
+
+      // 更新头部提示
+      const titleEl = document.getElementById('currentCategoryTitle');
+      const hintEl = document.getElementById('scriptAliasHint');
+      document.getElementById('currentCategoryBadge').textContent = `${filtered.length} 条`;
+
+      if (selectedMajor === 'ALL') {
+        titleEl.textContent = '全部短语';
+        hintEl.textContent = '导出时将按 @大栏目 / #小栏目 完整输出';
+      } else if (selectedMinor === 'ALL') {
+        titleEl.textContent = `@${selectedMajor}`;
+        hintEl.textContent = `包含 ${tree[selectedMajor]?.size || 0} 个小栏目`;
+      } else {
+        titleEl.textContent = `@${selectedMajor} / #${selectedMinor}`;
+        const isDuplicateMinor = minorOccurrences[selectedMinor] > 1;
+        hintEl.textContent = isDuplicateMinor
+          ? `同名小栏目 · 脚本识别名：「${selectedMinor}·${selectedMajor}」`
+          : `脚本识别名：「${selectedMinor}」`;
+      }
+
+      const container = document.getElementById('phraseListContainer');
+      if (filtered.length === 0) {
+        container.innerHTML = `<div class="text-center py-12 text-slate-500 bg-slate-900/40 rounded-2xl border border-slate-800/60">暂无符合条件的短语，点击右上角「批量添加」补充吧</div>`;
+        return;
+      }
+
+      container.innerHTML = filtered.map(item => {
+        const len = item.text.length;
+        const isOver = len > 50;
+        const tagBadge = item.tag === 'praised'
+          ? `<span class="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 text-xs font-medium">⭐ 被表扬</span>`
+          : item.tag === 'archived'
+          ? `<span class="px-2 py-0.5 rounded-md bg-slate-700 text-slate-400 text-xs">📦 已归档</span>`
+          : '';
+
+        return `
+          <div class="bg-slate-900 border ${item.tag === 'archived' ? 'border-slate-800/50 opacity-60' : 'border-slate-800'} rounded-2xl p-3.5 space-y-2.5">
+            <div class="flex items-start justify-between gap-2">
+              <p class="text-base text-slate-100 leading-relaxed break-all flex-1">${escapeHtml(item.text)}</p>
+              <span class="text-xs px-2 py-0.5 rounded-md shrink-0 ${isOver ? 'bg-red-500/20 text-red-400 font-bold' : 'bg-slate-800 text-slate-400'}">${len}字</span>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80 text-xs">
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span class="px-2 py-0.5 rounded-md bg-slate-800 text-pink-300">@${escapeHtml(item.major)}</span>
+                <span class="px-2 py-0.5 rounded-md bg-slate-800 text-slate-300">#${escapeHtml(item.minor)}</span>
+                ${tagBadge}
+                ${item.lastUsed ? `<span class="text-slate-500">用过:${item.lastUsed}</span>` : ''}
+              </div>
+              <div class="flex items-center gap-1.5">
+                <button onclick="toggleTag('${item.id}', 'praised')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95" title="标记被主播表扬">⭐</button>
+                <button onclick="markUsedToday('${item.id}')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95" title="记录今日使用">🕒</button>
+                <button onclick="editPhrase('${item.id}')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95">编辑</button>
+                <button onclick="toggleTag('${item.id}', 'archived')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 active:scale-95">${item.tag === 'archived' ? '恢复' : '归档'}</button>
+                <button onclick="deletePhrase('${item.id}')" class="px-2.5 py-1.5 rounded-lg bg-red-950/60 hover:bg-red-900/60 text-red-300 active:scale-95">删除</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // ================= 单条与批量操作 =================
+    function toggleTag(id, targetTag) {
+      const item = db.items.find(i => i.id === id);
+      if (!item) return;
+      item.tag = (item.tag === targetTag) ? 'normal' : targetTag;
+      saveLocal();
+    }
+
+    function markUsedToday(id) {
+      const item = db.items.find(i => i.id === id);
+      if (!item) return;
+      item.lastUsed = new Date().toISOString().slice(0, 10);
+      saveLocal();
+    }
+
+    function editPhrase(id) {
+      const item = db.items.find(i => i.id === id);
+      if (!item) return;
+      const nextText = prompt('修改短语内容（建议50字以内）：', item.text);
+      if (nextText !== null && nextText.trim() !== '') {
+        pushUndo('已修改短语', db.items);
+        item.text = nextText.trim();
+        saveLocal();
+      }
+    }
+
+    function deletePhrase(id) {
+      pushUndo('已删除 1 条短语', db.items);
+      db.items = db.items.filter(i => i.id !== id);
+      saveLocal();
+    }
+
+    function deduplicateCurrent() {
+      const before = db.items.length;
+      const seen = new Set();
+      const backup = JSON.parse(JSON.stringify(db.items));
+      db.items = db.items.filter(item => {
+        // 同一大栏目+小栏目下的完全重复文本去重
+        const key = `${item.major}::${item.minor}::${item.text.trim()}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      const removed = before - db.items.length;
+      if (removed > 0) {
+        pushUndo(`已清理 ${removed} 条重复短语`, backup);
+        saveLocal();
+      } else {
+        alert('当前库非常干净，没有发现完全重复的短语！');
+      }
+    }
+
+    function openBatchAddModal() {
+      const tree = getCategoryTree();
+      document.getElementById('majorDatalist').innerHTML = Object.keys(tree).map(m => `<option value="${escapeHtml(m)}">`).join('');
+      const allMinors = new Set();
+      Object.values(tree).forEach(s => s.forEach(min => allMinors.add(min)));
+      document.getElementById('minorDatalist').innerHTML = Array.from(allMinors).map(min => `<option value="${escapeHtml(min)}">`).join('');
+
+      document.getElementById('addMajorInput').value = selectedMajor !== 'ALL' ? selectedMajor : '';
+      document.getElementById('addMinorInput').value = selectedMinor !== 'ALL' ? selectedMinor : '';
+      document.getElementById('batchAddTextarea').value = '';
+      openModal('batchAddModal');
+    }
+
+    function confirmBatchAdd() {
+      const major = document.getElementById('addMajorInput').value.trim();
+      const minor = document.getElementById('addMinorInput').value.trim();
+      const rawLines = document.getElementById('batchAddTextarea').value.split('\n').map(l => l.trim()).filter(Boolean);
+
+      if (!major || !minor) return alert('请填写大栏目和小栏目名称！');
+      if (rawLines.length === 0) return alert('请输入至少一条短语！');
+
+      const backup = JSON.parse(JSON.stringify(db.items));
+      const existingSet = new Set(db.items.filter(i => i.major === major && i.minor === minor).map(i => i.text));
+      let addedCount = 0;
+
+      rawLines.forEach(line => {
+        if (!existingSet.has(line)) {
+          existingSet.add(line);
+          db.items.push({
+            id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+            major,
+            minor,
+            text: line,
+            tag: 'normal',
+            lastUsed: ''
+          });
+          addedCount++;
+        }
+      });
+
+      closeModal('batchAddModal');
+      if (addedCount > 0) {
+        pushUndo(`成功新增 ${addedCount} 条短语`, backup);
+        selectedMajor = major;
+        selectedMinor = minor;
+        saveLocal();
+      } else {
+        alert('输入的短语在当前栏目下已全部存在，未新增重复内容。');
+      }
+    }
+
+    function triggerGeneratePlaceholder() {
+      const target = selectedMajor === 'ALL' ? '全部栏目' : (selectedMinor === 'ALL' ? `@${selectedMajor}` : `@${selectedMajor} / #${selectedMinor}`);
+      alert(`已锁定目标栏目：【${target}】\n\n第一阶段已为你预留此栏目的独立「换新生成」入口，第二阶段接入「今日素材 + 迪迪人设 AI 生成」后，点这里就能直接针对该栏目生成待审核短语！`);
+    }
+
+    // ================= 导入与导出 (.txt / .json) =================
+    function updateSelectOptions(tree) {
+      const exportSel = document.getElementById('exportScope');
+      const importSel = document.getElementById('importTarget');
+      const prevExport = exportSel.value;
+
+      let optionsHtml = `<option value="all">全部大栏目与小栏目</option>`;
+      let importOptionsHtml = `<option value="auto">按文件内的 @大栏目 / #小栏目 自动归类</option>`;
+
+      Object.entries(tree).forEach(([maj, mins]) => {
+        optionsHtml += `<option value="major::${escapeHtml(maj)}">仅大栏目：@${escapeHtml(maj)}</option>`;
+        importOptionsHtml += `<option value="major::${escapeHtml(maj)}">整份放入大栏目：@${escapeHtml(maj)}</option>`;
+        mins.forEach(min => {
+          optionsHtml += `<option value="minor::${escapeHtml(maj)}::${escapeHtml(min)}"> └ 小栏目：@${escapeHtml(maj)} / #${escapeHtml(min)}</option>`;
+          importOptionsHtml += `<option value="minor::${escapeHtml(maj)}::${escapeHtml(min)}"> └ 整份放入小栏目：@${escapeHtml(maj)} / #${escapeHtml(min)}</option>`;
+        });
+      });
+
+      exportSel.innerHTML = optionsHtml;
+      if ([...exportSel.options].some(o => o.value === prevExport)) exportSel.value = prevExport;
+      importSel.innerHTML = importOptionsHtml;
+      updateExportPreview();
+    }
+
+    function generateExportString() {
+      const scope = document.getElementById('exportScope').value;
+      const format = document.getElementById('exportFormat').value;
+      const excludeArchived = document.getElementById('excludeArchived').checked;
+
+      const items = db.items.filter(item => {
+        if (excludeArchived && format === 'txt' && item.tag === 'archived') return false;
+        if (scope === 'all') return true;
+        if (scope.startsWith('major::')) return item.major === scope.split('::')[1];
+        if (scope.startsWith('minor::')) {
+          const [, maj, min] = scope.split('::');
+          return item.major === maj && item.minor === min;
+        }
+        return true;
+      });
+
+      if (format === 'json') {
+        return JSON.stringify({ exportedAt: new Date().toISOString(), items }, null, 2);
+      }
+
+      // 严格按照脚本要求的 @大栏目 / #小栏目 UTF-8 格式生成
+      const grouped = {};
+      items.forEach(item => {
+        if (!grouped[item.major]) grouped[item.major] = {};
+        if (!grouped[item.major][item.minor]) grouped[item.major][item.minor] = [];
+        grouped[item.major][item.minor].push(item.text);
+      });
+
+      const lines = [];
+      Object.entries(grouped).forEach(([maj, minors]) => {
+        lines.push(`@${maj}`);
+        Object.entries(minors).forEach(([min, texts]) => {
+          lines.push(`#${min}`);
+          texts.forEach(t => lines.push(t));
+        });
+        lines.push(''); // 大栏目之间空一行更清晰
+      });
+      return lines.join('\n').trim();
+    }
+
+    function updateExportPreview() {
+      const text = generateExportString();
+      document.getElementById('exportPreview').value = text;
+      document.getElementById('exportCharCount').textContent = text.length;
+    }
+
+    async function copyExportText() {
+      const text = document.getElementById('exportPreview').value;
+      if (!text) return alert('当前没有可导出的内容');
+      try {
+        await navigator.clipboard.writeText(text);
+        alert('✅ 已复制到剪贴板！可直接粘贴到 Stay / Tampermonkey 脚本中。');
+      } catch (e) {
+        const ta = document.getElementById('exportPreview');
+        ta.select();
+        document.execCommand('copy');
+        alert('✅ 已复制文本！');
+      }
+    }
+
+    function downloadExportFile() {
+      const text = document.getElementById('exportPreview').value;
+      const format = document.getElementById('exportFormat').value;
+      if (!text) return alert('当前没有可导出的内容');
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const dateStr = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `迪家评论库_${dateStr}.${format}`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+
+    function handleFileUpload(event) {
+      const file = event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = e => {
+        document.getElementById('importTextArea').value = e.target.result;
+      };
+      reader.readAsText(file, 'UTF-8');
+    }
+
+    function executeImport() {
+      const raw = document.getElementById('importTextArea').value.trim();
+      const mode = document.getElementById('importMode').value;
+      const target = document.getElementById('importTarget').value;
+
+      if (!raw) return alert('请先选择文件或粘贴导入内容！');
+
+      let parsedItems = [];
+      // 尝试按 JSON 解析
+      if (raw.startsWith('{') || raw.startsWith('[')) {
+        try {
+          const obj = JSON.parse(raw);
+          const arr = Array.isArray(obj) ? obj : (obj.items || []);
+          parsedItems = arr.map(i => ({
+            id: i.id || (Date.now().toString(36) + Math.random().toString(36).slice(2, 6)),
+            major: i.major || '未分类',
+            minor: i.minor || '默认',
+            text: (i.text || '').trim(),
+            tag: i.tag || 'normal',
+            lastUsed: i.lastUsed || ''
+          })).filter(i => i.text);
+        } catch (e) {
+          return alert('JSON 格式解析失败，请检查文件是否完整。');
+        }
+      } else {
+        // 按脚本 txt 格式 (@大栏目 / #小栏目) 解析
+        let currentMajor = '默认大栏';
+        let currentMinor = '默认小栏';
+        if (target.startsWith('major::')) currentMajor = target.split('::')[1];
+        if (target.startsWith('minor::')) {
+          [, currentMajor, currentMinor] = target.split('::');
+        }
+
+        raw.split(/\r?\n/).forEach(line => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          if (trimmed.startsWith('@')) {
+            if (target === 'auto') currentMajor = trimmed.slice(1).trim() || '默认大栏';
+          } else if (trimmed.startsWith('#')) {
+            if (!target.startsWith('minor::')) currentMinor = trimmed.slice(1).trim() || '默认小栏';
+          } else {
+            parsedItems.push({
+              id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+              major: currentMajor,
+              minor: currentMinor,
+              text: trimmed,
+              tag: 'normal',
+              lastUsed: ''
+            });
+          }
+        });
+      }
+
+      if (parsedItems.length === 0) return alert('未识别到有效短语！');
+
+      if (mode === 'overwrite') {
+        if (!confirm(`确定要覆盖导入吗？目标范围内的现有短语将被替换（支持撤销）。`)) return;
+      }
+
+      const backup = JSON.parse(JSON.stringify(db.items));
+
+      if (mode === 'overwrite') {
+        if (target === 'all' || target === 'auto') {
+          db.items = [];
+        } else if (target.startsWith('major::')) {
+          const maj = target.split('::')[1];
+          db.items = db.items.filter(i => i.major !== maj);
+        } else if (target.startsWith('minor::')) {
+          const [, maj, min] = target.split('::');
+          db.items = db.items.filter(i => !(i.major === maj && i.minor === min));
+        }
+      }
+
+      const existingKeys = new Set(db.items.map(i => `${i.major}::${i.minor}::${i.text}`));
+      let added = 0;
+      parsedItems.forEach(item => {
+        const key = `${item.major}::${item.minor}::${item.text}`;
+        if (!existingKeys.has(key)) {
+          existingKeys.add(key);
+          db.items.push(item);
+          added++;
+        }
+      });
+
+      pushUndo(`导入完成：新增 ${added} 条短语`, backup);
+      saveLocal();
+      alert(`✅ 导入成功！共解析 ${parsedItems.length} 条，去重后实际新增 ${added} 条。`);
+      switchTab('manage');
+    }
+
+    // ================= 历史版本管理与差异对比 =================
+    function openSaveVersionModal() {
+      document.getElementById('versionNoteInput').value = '';
+      openModal('saveVersionModal');
+    }
+
+    async function confirmSaveVersion() {
+      const note = document.getElementById('versionNoteInput').value.trim() || '常规保存';
+      const shouldSync = document.getElementById('syncToGithubOnSave').checked;
+
+      const snapshot = {
+        id: 'v_' + Date.now(),
+        createdAt: new Date().toLocaleString('zh-CN', { hour12: false }),
+        note,
+        count: db.items.length,
+        items: JSON.parse(JSON.stringify(db.items))
+      };
+
+      versions.unshift(snapshot);
+      // 最多保留最近 40 个本地版本防爆内存
+      if (versions.length > 40) versions = versions.slice(0, 40);
+      localStorage.setItem(VERSIONS_KEY, JSON.stringify(versions));
+      closeModal('saveVersionModal');
+      renderVersions();
+
+      if (shouldSync && getGhConfig().token) {
+        await pushToGithub(true);
+      } else {
+        alert(`✅ 已生成本地版本快照（共 ${snapshot.count} 条短语）`);
+      }
+    }
+
+    function renderVersions() {
+      const container = document.getElementById('versionListContainer');
+      if (versions.length === 0) {
+        container.innerHTML = `<div class="text-center py-12 text-slate-500 bg-slate-900/40 rounded-2xl border border-slate-800">暂无保存的历史版本，点击右上角「保存版本」即可建立第一个快照。</div>`;
+        return;
+      }
+
+      container.innerHTML = versions.map((v, idx) => `
+        <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="font-bold text-white">${escapeHtml(v.note)}</span>
+                ${idx === 0 ? '<span class="text-xs px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300">最新快照</span>' : ''}
+              </div>
+              <p class="text-xs text-slate-400 mt-0.5">${v.createdAt} · 共 ${v.count} 条短语</p>
+            </div>
+            <div class="flex gap-2">
+              <button onclick="compareVersion('${v.id}')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700">对比当前</button>
+              <button onclick="restoreVersion('${v.id}')" class="px-3 py-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 text-xs font-medium border border-amber-600/40">恢复此版</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function compareVersion(versionId) {
+      const ver = versions.find(v => v.id === versionId);
+      if (!ver) return;
+
+      const oldMap = new Map(ver.items.map(i => [`${i.major}::${i.minor}::${i.text}`, i]));
+      const curMap = new Map(db.items.map(i => [`${i.major}::${i.minor}::${i.text}`, i]));
+
+      const added = [];
+      const removed = [];
+
+      curMap.forEach((val, key) => { if (!oldMap.has(key)) added.push(val); });
+      oldMap.forEach((val, key) => { if (!curMap.has(key)) removed.push(val); });
+
+      document.getElementById('diffModalTitle').textContent = `对比：当前 vs [${ver.note}]`;
+      const content = document.getElementById('diffContent');
+
+      if (added.length === 0 && removed.length === 0) {
+        content.innerHTML = `<div class="text-center py-8 text-slate-400">当前短语库与该版本内容完全一致，无增删差异。</div>`;
+      } else {
+        content.innerHTML = `
+          <div class="p-3 rounded-xl bg-emerald-950/40 border border-emerald-800/50 space-y-1.5">
+            <div class="font-bold text-emerald-400">＋ 当前版本新增了 ${added.length} 条：</div>
+            ${added.length ? added.map(i => `<div class="text-slate-200">[@${escapeHtml(i.major)}/#${escapeHtml(i.minor)}] ${escapeHtml(i.text)}</div>`).join('') : '<div class="text-slate-500">无</div>'}
+          </div>
+          <div class="p-3 rounded-xl bg-red-950/40 border border-red-800/50 space-y-1.5">
+            <div class="font-bold text-red-400">－ 相比该版本删除了 ${removed.length} 条：</div>
+            ${removed.length ? removed.map(i => `<div class="text-slate-300 line-through">[@${escapeHtml(i.major)}/#${escapeHtml(i.minor)}] ${escapeHtml(i.text)}</div>`).join('') : '<div class="text-slate-500">无</div>'}
+          </div>
+        `;
+      }
+      openModal('diffModal');
+    }
+
+    function restoreVersion(versionId) {
+      const ver = versions.find(v => v.id === versionId);
+      if (!ver) return;
+      if (!confirm(`确定要恢复到版本「${ver.note}」(${ver.createdAt}) 吗？当前未保存的修改将被替换（支持撤销）。`)) return;
+
+      pushUndo(`已恢复至版本：${ver.note}`, db.items);
+      db.items = JSON.parse(JSON.stringify(ver.items));
+      saveLocal();
+      switchTab('manage');
+    }
+
+    // ================= GitHub Gist 多设备同步 =================
+    function getGhConfig() {
+      return JSON.parse(localStorage.getItem(GH_CONFIG_KEY)) || { token: '', gistId: '' };
+    }
+
+    function updateSyncBadge() {
+      const cfg = getGhConfig();
+      const el = document.getElementById('syncStatusText');
+      if (cfg.token && cfg.gistId) {
+        el.textContent = `☁️ 已绑定 Gist (${cfg.gistId.slice(0, 6)}...)`;
+        el.className = 'text-xs text-emerald-400';
+      } else {
+        el.textContent = '本地就绪 · 点击右上角绑定云同步';
+        el.className = 'text-xs text-slate-400';
+      }
+    }
+
+    async function pushToGithub(silent = false) {
+      const token = document.getElementById('ghTokenInput').value.trim() || getGhConfig().token;
+      let gistId = document.getElementById('ghGistIdInput').value.trim() || getGhConfig().gistId;
+      if (!token) return alert('请先填入 GitHub Token！');
+
+      const payload = {
+        description: '迪家直播评论短语库多设备同步数据',
+        public: false,
+        files: {
+          'didi_phrases_db.json': { content: JSON.stringify(db, null, 2) },
+          'didi_phrases_versions.json': { content: JSON.stringify(versions.slice(0, 15), null, 2) }
+        }
+      };
+
+      try {
+        const url = gistId ? `https://api.github.com/gists/${gistId}` : 'https://api.github.com/gists';
+        const method = gistId ? 'PATCH' : 'POST';
+        const res = await fetch(url, {
+          method,
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Accept': 'application/vnd.github+json',
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        gistId = data.id;
+        localStorage.setItem(GH_CONFIG_KEY, JSON.stringify({ token, gistId }));
+        document.getElementById('ghGistIdInput').value = gistId;
+        updateSyncBadge();
+        closeModal('syncModal');
+        alert(`✅ 云端同步成功！\nGist ID: ${gistId}\n（在另一台设备填入相同 Token 和此 Gist ID 即可同步）`);
+      } catch (err) {
+        alert('❌ GitHub 同步失败，请检查 Token 权限（需勾选 gist）或网络连接：' + err.message);
+      }
+    }
+
+    async function pullFromGithub() {
+      const token = document.getElementById('ghTokenInput').value.trim() || getGhConfig().token;
+      const gistId = document.getElementById('ghGistIdInput').value.trim() || getGhConfig().gistId;
+      if (!token || !gistId) return alert('请同时填入 GitHub Token 和 Gist ID！');
+
+      if (!confirm('确定从云端拉取并覆盖当前设备的数据吗？（支持撤销）')) return;
+
+      try {
+        const res = await fetch(`https://api.github.com/gists/${gistId}`, {
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Accept': 'application/vnd.github+json'
+          }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const dbFile = data.files['didi_phrases_db.json'];
+        const verFile = data.files['didi_phrases_versions.json'];
+        if (!dbFile) throw new Error('云端未找到数据库文件');
+
+        pushUndo('已从云端拉取最新数据', db.items);
+        db = JSON.parse(dbFile.content);
+        if (verFile) {
+          versions = JSON.parse(verFile.content);
+          localStorage.setItem(VERSIONS_KEY, JSON.stringify(versions));
+        }
+        localStorage.setItem(GH_CONFIG_KEY, JSON.stringify({ token, gistId }));
+        saveLocal();
+        updateSyncBadge();
+        closeModal('syncModal');
+        alert('✅ 已成功从云端同步最新短语库与历史版本！');
+      } catch (err) {
+        alert('❌ 拉取失败：' + err.message);
+      }
+    }
+
+    // ================= 通用 UI 控制 =================
+    function switchTab(tab) {
+      ['manage', 'io', 'versions'].forEach(t => {
+        document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== tab);
+        const nav = document.getElementById(`nav-${t}`);
+        if (t === tab) {
+          nav.className = 'py-2 rounded-xl flex flex-col items-center justify-center text-pink-400 bg-pink-500/10 font-bold';
+        } else {
+          nav.className = 'py-2 rounded-xl flex flex-col items-center justify-center text-slate-400 hover:text-slate-200';
+        }
+      });
+      if (tab === 'io') updateExportPreview();
+    }
+
+    function openModal(id) {
+      if (id === 'syncModal') {
+        const cfg = getGhConfig();
+        document.getElementById('ghTokenInput').value = cfg.token || '';
+        document.getElementById('ghGistIdInput').value = cfg.gistId || '';
+      }
+      document.getElementById(id).classList.remove('hidden');
+    }
+
+    function closeModal(id) {
+      document.getElementById(id).classList.add('hidden');
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    // 启动初始化
+    updateSyncBadge();
+    refreshAllViews();
+  </script>
+</body>
+</html>
