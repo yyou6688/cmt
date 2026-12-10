@@ -2214,5 +2214,268 @@
     updateSyncBadge();
     refreshAllViews();
   </script>
+  <script>
+/* 同步补丁 v5 */
+(() => {
+'use strict';
+const RESET_GIST_ID = ''; /* 可选：固定的 Gist ID，留空即可 */
+const DIRTY_KEY='didi_dirty_v5', STAMP_KEY='didi_stamp_v5', META_KEY='didi_reset_meta_v5';
+const DFILE='didi_phrases_db.json', TFILE='didi_phrases.txt', RFILE='didi_reset.json', OLDV='didi_phrases_versions.json';
+const $=id=>document.getElementById(id);
+const nid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const readJ=(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch(e){return d}};
+const hash=s=>{let h=5381;for(let i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))|0;return h+'_'+s.length};
+const isDirty=()=>localStorage.getItem(DIRTY_KEY)==='1';
+const setDirty=v=>{try{v?localStorage.setItem(DIRTY_KEY,'1'):localStorage.removeItem(DIRTY_KEY)}catch(e){}};
+let lv=0,busy=false,again=false,timer=null,checked=false,paused=false;
+const fresh=localStorage.getItem(STORAGE_KEY)===null;
+
+/* ---------- 本机保存 + 紧凑版本 ---------- */
+function saveDb(){
+  try{localStorage.setItem(STORAGE_KEY,JSON.stringify(db))}
+  catch(e){
+    versions=versions.filter(v=>!v.isAuto);saveVersions();
+    try{localStorage.setItem(STORAGE_KEY,JSON.stringify(db))}catch(e2){alert('⚠️ 本机存储已满，请先导出备份')}
+  }
+}
+function saveVersions(){
+  for(let t=0;t<40;t++){
+    try{localStorage.setItem(VERSIONS_KEY,JSON.stringify(versions));return true}catch(e){
+      if(versions.length<=1)break;
+      let k=-1;versions.forEach((v,i)=>{if(v.isAuto)k=i});if(k<0)k=versions.length-1;
+      versions.splice(k,1);
+    }
+  }
+  return false;
+}
+function trim(){let a=0,m=0;versions=versions.filter(v=>v.isAuto?++a<=15:++m<=30)}
+const pack=(st,items)=>({c:items.map(i=>[i.major,i.minor,i.text,i.tag==='normal'?'':(i.tag||''),i.lastUsed||'']),em:st.emptyMajors||[],en:st.emptyMinors||[]});
+function toCompact(v){
+  if(v.c)return v;
+  const st=v.state||{items:v.items||[],emptyMajors:[],emptyMinors:[]};
+  const p=pack(st,st.items||[]);
+  return Object.assign({id:v.id,createdAt:v.createdAt,note:v.note,isAuto:!!v.isAuto,count:v.count!=null?v.count:(st.items||[]).length,h:hash(JSON.stringify(p))},p);
+}
+function snap(note,isAuto){
+  const p=pack(db,db.items),h=hash(JSON.stringify(p));
+  if(isAuto&&versions[0]&&versions[0].h===h)return;
+  versions.unshift(Object.assign({id:'v_'+Date.now()+'_'+Math.random().toString(36).slice(2,5),createdAt:new Date().toLocaleString('zh-CN',{hour12:false}),note:isAuto?'[自动] '+note:note,isAuto:!!isAuto,count:db.items.length,h},p));
+}
+window.appendHistorySnapshot=(note,isAuto)=>{snap(note,isAuto);trim();saveVersions()};
+window.getVersionState=v=>{
+  if(v.state)return v.state;
+  if(v.c)return{emptyMajors:v.em||[],emptyMinors:v.en||[],materialsByDate:db.materialsByDate,items:v.c.map(r=>({id:nid(),major:r[0],minor:r[1],text:r[2],tag:r[3]||'normal',lastUsed:r[4]||''}))};
+  return{emptyMajors:[],emptyMinors:[],materialsByDate:db.materialsByDate,items:v.items||[]};
+};
+window.commitChange=(label,backup,opts={})=>{
+  const{recordHistory=true,syncCloud=true,fromCloud=false}=opts;
+  if(!fromCloud){db.updatedAt=new Date().toISOString();lv++;setDirty(true)}
+  saveDb();
+  if(backup)pushUndo(label,backup);
+  if(recordHistory&&prefs.autoRecord){snap(label,true);trim();saveVersions()}
+  refreshAllViews();
+  if(syncCloud&&prefs.autoCloudSync&&!fromCloud)schedule();
+};
+
+/* ---------- 云端读写 ---------- */
+async function api(token,url,method,body){
+  const h={Accept:'application/vnd.github+json'};
+  if(token)h.Authorization='Bearer '+token;
+  if(body)h['Content-Type']='application/json';
+  const r=await fetch(url,{method:method||'GET',cache:'no-store',headers:h,body:body?JSON.stringify(body):undefined});
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  return r.json();
+}
+async function readFile(f){
+  if(!f)return null;
+  if(f.truncated&&f.raw_url)return(await fetch(f.raw_url,{cache:'no-store'})).text();
+  return f.content;
+}
+function creds(){
+  const c=getGhConfig(),open=!$('syncModal').classList.contains('hidden');
+  return{token:(open&&$('ghTokenInput').value.trim())||c.token||'',gistId:(open&&$('ghGistIdInput').value.trim())||c.gistId||''};
+}
+function toTxt(){
+  const g={};
+  (db.emptyMajors||[]).forEach(m=>{g[m]=g[m]||{}});
+  db.items.forEach(i=>{
+    if(i.tag==='archived')return;
+    g[i.major]=g[i.major]||{};
+    (g[i.major][i.minor]=g[i.major][i.minor]||[]).push(i.text);
+  });
+  (db.emptyMinors||[]).forEach(k=>{
+    const x=k.indexOf('::');if(x<0)return;
+    const a=k.slice(0,x),b=k.slice(x+2);
+    g[a]=g[a]||{};g[a][b]=g[a][b]||[];
+  });
+  const out=[];
+  Object.keys(g).forEach(m=>{out.push('@'+m);Object.keys(g[m]).forEach(n=>{out.push('#'+n);g[m][n].forEach(t=>out.push(t))});out.push('')});
+  return out.join('\n').trim();
+}
+
+/* ---------- 实时推送（只推不拉） ---------- */
+async function push(o={}){
+  if(busy){again=true;return}
+  const{token,gistId}=creds();
+  if(!token){
+    if(o.auto)setSyncStatus('仅本机保存 · 未设置云同步 Token','text-slate-400');
+    else alert('请先填入 GitHub Token！');
+    return;
+  }
+  if(paused&&!o.force){setSyncStatus('⏸ 实时同步已暂停：请先点「拉取」，或点这里强制同步','text-amber-400');return}
+  busy=true;
+  try{
+    setSyncStatus('☁️ 同步中…','text-sky-400');
+    let id=gistId,drop=false;
+    if(id&&!checked){
+      const g=await api(token,'https://api.github.com/gists/'+id);
+      const t=await readFile(g.files[DFILE]);
+      const cd=t?JSON.parse(t):null;
+      if(g.files[OLDV])drop=true;
+      if(cd&&cd.items&&cd.items.length>0&&cd.updatedAt!==localStorage.getItem(STAMP_KEY)){
+        if(!confirm('云端已有 '+cd.items.length+' 条（可能来自其他设备），本机 '+db.items.length+' 条。\n继续会用本机覆盖云端。确定覆盖吗？\n（取消后可先点「⬇️ 拉取」获取云端内容）')){
+          paused=true;setSyncStatus('⏸ 实时同步已暂停：请先点「拉取」，或点这里强制同步','text-amber-400');return;
+        }
+      }
+      checked=true;
+    }
+    const myLv=lv,stamp=db.updatedAt,files={};
+    files[DFILE]={content:JSON.stringify(db)};
+    files[TFILE]={content:toTxt()||' '};
+    if(drop)files[OLDV]=null;
+    const j=await api(token,id?'https://api.github.com/gists/'+id:'https://api.github.com/gists',id?'PATCH':'POST',id?{files}:{description:'迪家直播评论短语库同步数据',public:false,files});
+    id=j.id;checked=true;paused=false;
+    localStorage.setItem(STAMP_KEY,stamp);setDirty(lv!==myLv);
+    localStorage.setItem(GH_CONFIG_KEY,JSON.stringify({token,gistId:id}));
+    const gi=$('ghGistIdInput');if(gi)gi.value=id;
+    setSyncStatus('☁️ 已同步 ('+new Date().toLocaleTimeString('zh-CN',{hour12:false})+')','text-emerald-400');
+    if(!o.auto){updateSyncBadge();closeModal('syncModal');alert('✅ 云端同步成功！')}
+  }catch(err){
+    setSyncStatus('⚠️ 同步失败('+err.message+')，稍后自动重试','text-amber-400');
+    if(!o.auto)alert('❌ 同步失败：'+err.message);
+    else setTimeout(()=>{if(isDirty())schedule()},15000);
+  }finally{
+    busy=false;
+    if(again){again=false;schedule()}
+  }
+}
+function schedule(){
+  const c=getGhConfig();
+  if(!c.token){setSyncStatus('仅本机保存 · 未设置云同步 Token','text-slate-400');return}
+  clearTimeout(timer);setSyncStatus('⏳ 即将同步…','text-amber-400');
+  timer=setTimeout(()=>{timer=null;push({auto:true})},500);
+}
+window.scheduleAutoCloudSync=schedule;
+window.pushToGithub=(silent,isAuto)=>push({auto:!!(silent||isAuto),force:!silent&&!isAuto});
+
+/* ---------- 手动拉取 ---------- */
+window.pullFromGithub=async()=>{
+  const{token,gistId}=creds();
+  if(!gistId)return alert('请先在「云同步」里填入 Gist ID。');
+  if(!confirm((isDirty()?'⚠️ 本机有尚未同步的修改，拉取后会丢失。\n':'')+'用云端数据替换本机当前数据？'))return;
+  try{
+    setSyncStatus('⬇️ 正在拉取…','text-sky-400');
+    const g=await api(token,'https://api.github.com/gists/'+gistId);
+    const t=await readFile(g.files[DFILE]);
+    if(!t)throw new Error('云端还没有数据');
+    const c=JSON.parse(t);
+    db.items=c.items||[];db.emptyMajors=c.emptyMajors||[];db.emptyMinors=c.emptyMinors||[];
+    db.materialsByDate=c.materialsByDate||{};db.updatedAt=c.updatedAt||new Date().toISOString();
+    localStorage.setItem(STAMP_KEY,db.updatedAt);setDirty(false);checked=true;paused=false;
+    const old=getGhConfig();
+    localStorage.setItem(GH_CONFIG_KEY,JSON.stringify({token:token||old.token||'',gistId}));
+    commitChange('从云端拉取最新数据',null,{recordHistory:false,syncCloud:false,fromCloud:true});
+    updateSyncBadge();try{loadMaterialByDate()}catch(e){}
+    setSyncStatus('✅ 已拉取云端（'+db.items.length+' 条）','text-emerald-400');
+    closeModal('syncModal');alert('✅ 已拉取云端数据（'+db.items.length+' 条）');
+  }catch(e){alert('❌ 拉取失败：'+e.message);updateSyncBadge()}
+};
+
+/* ---------- 重置版 ---------- */
+const meta=()=>readJ(META_KEY,null);
+async function setReset(state,note,vid){
+  const{token,gistId}=creds();
+  if(!token||!gistId)return alert('请先在「云同步」里填好 Token，并点一次「保存配置并推送」。');
+  if(!confirm('把「'+note+'」设为重置版？\n之后其他设备首次打开，就是这一版。'))return;
+  try{
+    const at=new Date().toLocaleString('zh-CN',{hour12:false});
+    const files={};
+    files[RFILE]={content:JSON.stringify({note,at,items:state.items,emptyMajors:state.emptyMajors||[],emptyMinors:state.emptyMinors||[]})};
+    await api(token,'https://api.github.com/gists/'+gistId,'PATCH',{files});
+    localStorage.setItem(META_KEY,JSON.stringify({id:vid,note,at,count:state.items.length}));
+    renderVersions();
+    alert('✅ 已设为重置版（'+state.items.length+' 条）');
+  }catch(e){alert('❌ 设置失败：'+e.message)}
+}
+function copyLink(){
+  const{gistId}=creds();
+  if(!gistId)return alert('请先完成一次云同步。');
+  const u=location.origin+location.pathname+'?g='+gistId;
+  (navigator.clipboard?navigator.clipboard.writeText(u):Promise.reject())
+    .then(()=>alert('✅ 已复制。新设备第一次用这个链接打开：\n'+u))
+    .catch(()=>prompt('长按复制：',u));
+}
+function decorate(){
+  const tab=$('tab-versions'),box=$('versionListContainer');if(!tab||!box)return;
+  let bar=$('resetBar');
+  if(!bar){bar=document.createElement('div');bar.id='resetBar';bar.className='bg-slate-900 border border-pink-500/40 rounded-2xl p-4 space-y-3';tab.insertBefore(bar,box)}
+  const m=meta();
+  bar.innerHTML='<div class="font-bold text-white">📌 重置版（其他设备首次打开就是这一版）</div>'
+    +'<div class="text-xs text-slate-400">'+(m?escapeHtml(m.note)+' · '+m.count+' 条 · '+escapeHtml(m.at):'尚未设置')+'</div>'
+    +'<div class="flex flex-wrap gap-2"><button id="rsCur" class="px-3 py-2 rounded-xl bg-pink-600 text-white text-sm font-bold active:scale-95">把当前库设为重置版</button>'
+    +'<button id="rsLink" class="px-3 py-2 rounded-xl bg-slate-800 text-slate-200 text-sm border border-slate-700 active:scale-95">🔗 复制新设备链接</button></div>';
+  $('rsCur').onclick=()=>setReset({items:db.items,emptyMajors:db.emptyMajors,emptyMinors:db.emptyMinors},'当前库 '+new Date().toLocaleString('zh-CN',{hour12:false}),'cur');
+  $('rsLink').onclick=copyLink;
+  [...box.children].forEach((card,i)=>{
+    const v=versions[i],btns=card.querySelector('.shrink-0');
+    if(!v||!btns||btns.querySelector('.rs'))return;
+    const b=document.createElement('button');
+    b.className='rs px-3 py-1.5 rounded-xl bg-pink-600/20 text-pink-300 text-xs font-medium border border-pink-500/40';
+    b.textContent=(m&&m.id===v.id)?'📌 重置版':'设为重置版';
+    b.onclick=()=>setReset(getVersionState(v),v.note,v.id);
+    btns.appendChild(b);
+  });
+}
+const rv=window.renderVersions;
+window.renderVersions=function(){rv();decorate()};
+
+async function loadReset(gid){
+  try{
+    setSyncStatus('⬇️ 正在载入重置版…','text-sky-400');
+    const g=await api('','https://api.github.com/gists/'+gid);
+    const t=await readFile(g.files[RFILE]);
+    if(!t){setSyncStatus('云端暂无重置版 · 本机为空','text-slate-400');return}
+    const d=JSON.parse(t);
+    db.items=d.items||[];db.emptyMajors=d.emptyMajors||[];db.emptyMinors=d.emptyMinors||[];
+    db.updatedAt=new Date().toISOString();
+    saveDb();refreshAllViews();
+    localStorage.setItem(META_KEY,JSON.stringify({id:'',note:d.note||'',at:d.at||'',count:db.items.length}));
+    setSyncStatus('✅ 已载入重置版（'+db.items.length+' 条）· 要最新内容请点「⬇️ 拉取」','text-emerald-400');
+  }catch(e){setSyncStatus('⚠️ 载入重置版失败('+e.message+')','text-amber-400')}
+}
+
+/* ---------- 启动 ---------- */
+if(fresh){db.items=[];db.emptyMajors=[];db.emptyMinors=[];db.materialsByDate={}}
+versions=versions.map(toCompact);trim();saveVersions();
+const q=new URLSearchParams(location.search).get('g');
+const gid=q||RESET_GIST_ID||getGhConfig().gistId||'';
+if(gid&&!getGhConfig().gistId){const c=getGhConfig();localStorage.setItem(GH_CONFIG_KEY,JSON.stringify({token:c.token||'',gistId:gid}))}
+if(q)history.replaceState(null,'',location.pathname);
+refreshAllViews();updateSyncBadge();
+const hr=document.querySelector('header > div.shrink-0');
+if(hr){
+  const b=document.createElement('button');
+  b.className='px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm font-medium active:scale-95';
+  b.textContent='⬇️ 拉取';b.onclick=()=>window.pullFromGithub();
+  hr.insertBefore(b,hr.firstChild);
+}
+const st=$('syncStatusText');
+if(st){st.style.cursor='pointer';st.onclick=()=>push({auto:true,force:true})}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&timer){clearTimeout(timer);timer=null;push({auto:true})}});
+window.addEventListener('online',()=>{if(isDirty())schedule()});
+if(fresh&&gid)loadReset(gid);
+else if(isDirty())schedule();
+})();
+</script>
 </body>
 </html>
