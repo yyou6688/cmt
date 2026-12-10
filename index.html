@@ -2479,3 +2479,248 @@ if(fresh&&gid)loadReset(gid);
 else if(isDirty())schedule();
 })();
 </script>
+<script>
+/* 同步修复补丁 v4 */
+(() => {
+'use strict';
+const BASE_KEY='didi_sync_base_v4', DIRTY_KEY='didi_dirty_v4';
+const DFILE='didi_phrases_db.json', VFILE='didi_versions_v4.txt', OLDV='didi_phrases_versions.json', TFILE='didi_phrases.txt';
+const $=id=>document.getElementById(id);
+const ikey=i=>i.major+'::'+i.minor+'::'+i.text;
+const nid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const readJ=(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v==null?d:v}catch(e){return d}};
+const hash=s=>{let h=5381;for(let i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))|0;return h+'_'+s.length};
+const vts=v=>+(String(v.id).split('_')[1])||0;
+const isDirty=()=>localStorage.getItem(DIRTY_KEY)==='1';
+const setDirty=v=>{try{v?localStorage.setItem(DIRTY_KEY,'1'):localStorage.removeItem(DIRTY_KEY)}catch(e){}};
+const writeBase=o=>{try{localStorage.setItem(BASE_KEY,JSON.stringify(o))}catch(e){}};
+const typing=()=>{const a=document.activeElement;return (a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))||!!editingPhraseId};
+let lv=0,busy=false,again=false,timer=null,lastRun=0,etag='',etagId='';
+const fresh=localStorage.getItem(STORAGE_KEY)===null;
+
+/* ---------- 本机保存 + 紧凑版本 ---------- */
+function saveDb(){
+  try{localStorage.setItem(STORAGE_KEY,JSON.stringify(db))}
+  catch(e){
+    versions=versions.filter(v=>!v.isAuto);saveVersions();
+    try{localStorage.setItem(STORAGE_KEY,JSON.stringify(db))}catch(e2){alert('⚠️ 本机存储已满，请先导出备份')}
+  }
+}
+function saveVersions(){
+  for(let t=0;t<40;t++){
+    try{localStorage.setItem(VERSIONS_KEY,JSON.stringify(versions));return true}catch(e){
+      if(versions.length<=1)break;
+      let k=-1;versions.forEach((v,i)=>{if(v.isAuto)k=i});if(k<0)k=versions.length-1;
+      versions.splice(k,1);
+    }
+  }
+  return false;
+}
+function trim(){let a=0,m=0;versions=versions.filter(v=>v.isAuto?++a<=15:++m<=30)}
+const pack=(st,items)=>({c:items.map(i=>[i.major,i.minor,i.text,i.tag==='normal'?'':(i.tag||''),i.lastUsed||'']),em:st.emptyMajors||[],en:st.emptyMinors||[]});
+function toCompact(v){
+  if(v.c)return v;
+  const st=v.state||{items:v.items||[],emptyMajors:[],emptyMinors:[]};
+  const p=pack(st,st.items||[]);
+  return Object.assign({id:v.id,createdAt:v.createdAt,note:v.note,isAuto:!!v.isAuto,count:v.count!=null?v.count:(st.items||[]).length,h:hash(JSON.stringify(p))},p);
+}
+function snap(note,isAuto){
+  const p=pack(db,db.items),h=hash(JSON.stringify(p));
+  if(isAuto&&versions[0]&&versions[0].h===h)return;
+  versions.unshift(Object.assign({id:'v_'+Date.now()+'_'+Math.random().toString(36).slice(2,5),createdAt:new Date().toLocaleString('zh-CN',{hour12:false}),note:isAuto?'[自动] '+note:note,isAuto:!!isAuto,count:db.items.length,h},p));
+}
+window.appendHistorySnapshot=(note,isAuto)=>{snap(note,isAuto);trim();saveVersions()};
+window.getVersionState=v=>{
+  if(v.state)return v.state;
+  if(v.c)return{emptyMajors:v.em||[],emptyMinors:v.en||[],materialsByDate:db.materialsByDate,items:v.c.map(r=>({id:nid(),major:r[0],minor:r[1],text:r[2],tag:r[3]||'normal',lastUsed:r[4]||''}))};
+  return{emptyMajors:[],emptyMinors:[],materialsByDate:db.materialsByDate,items:v.items||[]};
+};
+window.commitChange=(label,backup,opts={})=>{
+  const{recordHistory=true,syncCloud=true,fromCloud=false}=opts;
+  if(!fromCloud){db.updatedAt=new Date().toISOString();lv++;setDirty(true)}
+  saveDb();
+  if(backup)pushUndo(label,backup);
+  if(recordHistory&&prefs.autoRecord){snap(label,true);trim();saveVersions()}
+  refreshAllViews();
+  if(syncCloud&&prefs.autoCloudSync&&!fromCloud)schedule();
+};
+
+/* ---------- 压缩 / 云端读写 ---------- */
+const b64=u=>{let s='';for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)};
+async function zip(str){
+  if(!window.CompressionStream)return'raw:'+str;
+  const s=new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'));
+  return'gz:'+b64(new Uint8Array(await new Response(s).arrayBuffer()));
+}
+async function unz(t){
+  if(t.startsWith('raw:'))return t.slice(4);
+  if(t.startsWith('gz:')){
+    const u=Uint8Array.from(atob(t.slice(3)),c=>c.charCodeAt(0));
+    return new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+  }
+  return t;
+}
+async function api(token,url,method,body,inm){
+  const h={Authorization:'Bearer '+token,Accept:'application/vnd.github+json'};
+  if(body)h['Content-Type']='application/json';
+  if(inm)h['If-None-Match']=inm;
+  const r=await fetch(url,{method:method||'GET',cache:'no-store',headers:h,body:body?JSON.stringify(body):undefined});
+  if(r.status===304)return{nm:true};
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  return{j:await r.json(),etag:r.headers.get('etag')||''};
+}
+async function readFile(f){
+  if(!f)return null;
+  if(f.truncated&&f.raw_url)return(await fetch(f.raw_url,{cache:'no-store'})).text();
+  return f.content;
+}
+function creds(){
+  const c=getGhConfig(),open=!$('syncModal').classList.contains('hidden');
+  return{token:(open&&$('ghTokenInput').value.trim())||c.token||'',gistId:(open&&$('ghGistIdInput').value.trim())||c.gistId||''};
+}
+function toTxt(){
+  const g={};
+  (db.emptyMajors||[]).forEach(m=>{g[m]=g[m]||{}});
+  db.items.forEach(i=>{
+    if(i.tag==='archived')return;
+    g[i.major]=g[i.major]||{};
+    (g[i.major][i.minor]=g[i.major][i.minor]||[]).push(i.text);
+  });
+  (db.emptyMinors||[]).forEach(k=>{
+    const x=k.indexOf('::');if(x<0)return;
+    const a=k.slice(0,x),b=k.slice(x+2);
+    g[a]=g[a]||{};g[a][b]=g[a][b]||[];
+  });
+  const out=[];
+  Object.keys(g).forEach(m=>{out.push('@'+m);Object.keys(g[m]).forEach(n=>{out.push('#'+n);g[m][n].forEach(t=>out.push(t))});out.push('')});
+  return out.join('\n').trim();
+}
+
+/* ---------- 合并 ---------- */
+function adopt(c){
+  db.items=c.items;db.emptyMajors=c.emptyMajors||[];db.emptyMinors=c.emptyMinors||[];
+  db.materialsByDate=c.materialsByDate||{};db.updatedAt=c.updatedAt||new Date().toISOString();
+}
+function mergeInto(L,C,baseKeys){
+  const base=new Set(baseKeys||[]);
+  const lm=new Map(L.items.map(i=>[ikey(i),i])),cm=new Map(C.items.map(i=>[ikey(i),i]));
+  const cloudNewer=(C.updatedAt||'')>(L.updatedAt||'');
+  const out=[];
+  lm.forEach((i,k)=>{
+    if(cm.has(k)){const c=cm.get(k);out.push(cloudNewer?Object.assign({},i,{tag:c.tag,lastUsed:c.lastUsed}):i)}
+    else if(!base.has(k))out.push(i);
+  });
+  cm.forEach((i,k)=>{if(!lm.has(k)&&!base.has(k))out.push(i)});
+  L.items=out;
+  L.emptyMajors=[...new Set([...(L.emptyMajors||[]),...(C.emptyMajors||[])])];
+  L.emptyMinors=[...new Set([...(L.emptyMinors||[]),...(C.emptyMinors||[])])];
+  L.materialsByDate=Object.assign({},C.materialsByDate||{},L.materialsByDate||{});
+  L.updatedAt=new Date().toISOString();
+}
+const applyLocal=()=>{saveDb();refreshAllViews();try{loadMaterialByDate()}catch(e){}};
+function addVersions(list){
+  const ids=new Set(versions.map(v=>v.id));let n=0;
+  list.forEach(v=>{if(v&&v.id&&!ids.has(v.id)&&!v.isAuto){versions.push(toCompact(v));n++}});
+  if(n){versions.sort((a,b)=>vts(b)-vts(a));trim();saveVersions();try{renderVersions()}catch(e){}}
+}
+async function pullVersions(g){
+  let old=false;
+  for(const n of[VFILE,OLDV]){
+    const f=g.files[n];if(!f)continue;
+    try{const t=await readFile(f);addVersions(JSON.parse(n===VFILE?await unz(t):t));if(n===OLDV)old=true}catch(e){}
+  }
+  return old;
+}
+
+/* ---------- 同步主流程 ---------- */
+async function cloudSync(o={}){
+  if(busy){again=true;return}
+  const{token,gistId}=creds();
+  if(!token){if(!o.auto&&!o.silent)alert('请先填入 GitHub Token！');return}
+  busy=true;lastRun=Date.now();
+  try{
+    setSyncStatus('☁️ 同步中…','text-sky-400');
+    const rawBase=readJ(BASE_KEY,null),base=rawBase||{stamp:'',keys:[]};
+    const dirty=isDirty()||(!rawBase&&db.items.length>0);
+    let id=gistId,g=null,cloud=null,nm=false,oldMerged=false;
+    if(id!==etagId){etag='';etagId=id}
+    if(id){
+      const r=await api(token,'https://api.github.com/gists/'+id,'GET',null,o.force?'':etag);
+      if(r.nm)nm=true;
+      else{g=r.j;etag=r.etag;const t=await readFile(g.files[DFILE]);cloud=t?JSON.parse(t):null}
+    }
+    if(g&&o.versions)oldMerged=await pullVersions(g);
+    if(cloud&&Array.isArray(cloud.items)&&cloud.updatedAt!==base.stamp){
+      if(!dirty){adopt(cloud);writeBase({stamp:db.updatedAt,keys:db.items.map(ikey)});applyLocal()}
+      else{mergeInto(db,cloud,base.keys);applyLocal()}
+    }
+    if(!id||dirty||o.pushVersions){
+      const cnt=cloud&&cloud.items?cloud.items.length:(nm?base.keys.length:0);
+      if(cnt>20&&db.items.length<cnt*0.5){
+        if(o.auto){setSyncStatus('⚠️ 本机条数远少于云端，已暂停自动推送，请手动点云同步确认','text-amber-400');return}
+        if(!confirm('本机 '+db.items.length+' 条，云端 '+cnt+' 条，推送会让云端大幅减少，确定吗？'))return;
+      }
+      const myLv=lv,stamp=db.updatedAt,keys=db.items.map(ikey);
+      const files={};
+      files[DFILE]={content:JSON.stringify(db)};
+      files[TFILE]={content:toTxt()||' '};
+      if(o.versions||o.pushVersions)files[VFILE]={content:await zip(JSON.stringify(versions.filter(v=>!v.isAuto).slice(0,15)))};
+      if(oldMerged)files[OLDV]=null;
+      const r=await api(token,id?'https://api.github.com/gists/'+id:'https://api.github.com/gists',id?'PATCH':'POST',id?{files}:{description:'迪家直播评论短语库同步数据',public:false,files});
+      id=r.j.id;etag=r.etag;etagId=id;
+      writeBase({stamp,keys});
+      setDirty(lv!==myLv);
+    }
+    localStorage.setItem(GH_CONFIG_KEY,JSON.stringify({token,gistId:id}));
+    const gi=$('ghGistIdInput');if(gi&&id)gi.value=id;
+    setSyncStatus('☁️ 已同步 ('+new Date().toLocaleTimeString('zh-CN',{hour12:false})+') · 点此立即同步','text-emerald-400');
+    if(!o.auto){updateSyncBadge();if(!o.silent){closeModal('syncModal');alert('✅ 云端同步成功！\nGist ID: '+id)}}
+  }catch(err){
+    if(o.auto)setSyncStatus('⚠️ 同步失败('+err.message+')，点此重试','text-amber-400');
+    else if(!o.silent)alert('❌ 同步失败：'+err.message);
+  }finally{
+    busy=false;
+    if(again){again=false;setTimeout(()=>cloudSync({auto:true}),300)}
+  }
+}
+function schedule(){
+  const c=getGhConfig();if(!c.token||!c.gistId)return;
+  clearTimeout(timer);setSyncStatus('⏳ 即将同步…','text-amber-400');
+  timer=setTimeout(()=>{timer=null;cloudSync({auto:true})},1200);
+}
+window.scheduleAutoCloudSync=schedule;
+window.pushToGithub=(silent,isAuto)=>cloudSync(isAuto?{auto:true}:{pushVersions:true,versions:true,silent:!!silent});
+window.pullFromGithub=async()=>{
+  const{token,gistId}=creds();
+  if(!token||!gistId)return alert('请同时填入 GitHub Token 和 Gist ID！');
+  if(!confirm('确定从云端拉取并覆盖当前设备的数据吗？（支持撤销）'))return;
+  try{
+    const r=await api(token,'https://api.github.com/gists/'+gistId);
+    const t=await readFile(r.j.files[DFILE]);
+    if(!t)throw new Error('云端未找到数据库文件');
+    const backup=cloneState();
+    adopt(JSON.parse(t));
+    await pullVersions(r.j);
+    etag=r.etag;etagId=gistId;
+    writeBase({stamp:db.updatedAt,keys:db.items.map(ikey)});setDirty(false);
+    localStorage.setItem(GH_CONFIG_KEY,JSON.stringify({token,gistId}));
+    commitChange('从云端拉取最新数据',backup,{recordHistory:false,syncCloud:false,fromCloud:true});
+    updateSyncBadge();try{loadMaterialByDate()}catch(e){}
+    closeModal('syncModal');alert('✅ 已从云端同步最新数据！');
+  }catch(err){alert('❌ 拉取失败：'+err.message)}
+};
+
+/* ---------- 启动 ---------- */
+if(fresh){db.items=[];db.emptyMajors=[];db.emptyMinors=[];db.materialsByDate={}}
+versions=versions.map(toCompact);trim();saveVersions();
+refreshAllViews();
+const st=$('syncStatusText');
+if(st){st.style.cursor='pointer';st.onclick=()=>cloudSync({auto:true,versions:true,force:true})}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){if(timer){clearTimeout(timer);timer=null;cloudSync({auto:true})}}
+  else if(Date.now()-lastRun>8000&&!typing())cloudSync({auto:true});
+});
+setInterval(()=>{if(!document.hidden&&Date.now()-lastRun>40000&&!typing())cloudSync({auto:true})},15000);
+if(getGhConfig().token)cloudSync({auto:true,versions:true});
+})();
+</script>
