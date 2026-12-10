@@ -2476,6 +2476,152 @@ window.addEventListener('online',()=>{if(isDirty())schedule()});
 if(fresh&&gid)loadReset(gid);
 else if(isDirty())schedule();
 })();
+    <script>
+/* 遥控页补丁 v1 */
+(() => {
+'use strict';
+const $ = (id) => document.getElementById(id);
+const CMD = 'remote_cmd.json';
+const nav = document.querySelector('nav');
+const grid = nav && nav.querySelector('.grid');
+if (!grid) return;
+let devs = [], timer = null, sending = false;
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const box = 'bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3';
+const inp = 'w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-3 text-white';
+
+/* ---- 页面 ---- */
+grid.className = grid.className.replace('grid-cols-4', 'grid-cols-5');
+const nb = document.createElement('button');
+nb.id = 'nav-remote';
+nb.onclick = () => switchTab('remote');
+nb.innerHTML = '<span class="text-base">📡</span><span class="text-[11px] mt-0.5">遥控</span>';
+grid.appendChild(nb);
+
+const main = document.createElement('main');
+main.id = 'tab-remote';
+main.className = 'hidden flex-1 max-w-4xl w-full mx-auto px-4 pt-4 space-y-4';
+main.innerHTML =
+  '<section class="' + box + '"><div class="flex items-center justify-between"><h2 class="font-bold text-lg">📡 远程遥控</h2>' +
+  '<button id="rmRefresh" class="px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-sm active:scale-95">刷新</button></div>' +
+  '<div id="rmDevs" class="space-y-2"></div></section>' +
+  '<section class="' + box + '">' +
+  '<div><label class="block text-xs text-slate-400 mb-1">控制哪台设备</label><select id="rmTo" class="' + inp + '"></select></div>' +
+  '<div class="grid grid-cols-2 gap-3"><button id="rmRun" class="py-4 rounded-xl bg-emerald-600 text-white font-bold text-lg active:scale-95">▶ 开始</button>' +
+  '<button id="rmPause" class="py-4 rounded-xl bg-amber-600 text-white font-bold text-lg active:scale-95">⏸ 暂停</button></div>' +
+  '<div class="grid grid-cols-2 gap-3"><select id="rmGroup" class="' + inp + '"></select><select id="rmPreset" class="' + inp + '"></select></div>' +
+  '<button id="rmPreBtn" class="w-full py-3 rounded-xl bg-pink-600 text-white font-bold active:scale-95">切换到这个方案并运行</button>' +
+  '<div class="flex items-center gap-2 text-sm text-slate-300">每分钟 <input id="rmR1" type="number" value="12" min="0.5" step="1" class="w-20 bg-slate-950 border border-slate-700 rounded-xl px-2 py-2 text-white"> ~ ' +
+  '<input id="rmR2" type="number" value="18" min="0.5" step="1" class="w-20 bg-slate-950 border border-slate-700 rounded-xl px-2 py-2 text-white"> 条' +
+  '<button id="rmSpd" class="ml-auto px-4 py-2.5 rounded-xl bg-slate-700 text-white font-bold active:scale-95">应用速度</button></div>' +
+  '<p class="text-xs text-amber-300">速度超过 18 条/分，账号被限制的风险更高。</p>' +
+  '<button id="rmPull" class="w-full py-3 rounded-xl bg-slate-800 border border-slate-700 text-white font-bold active:scale-95">📥 让设备同步最新短语（只新增，不删除）</button>' +
+  '<div id="rmMsg" class="text-sm text-slate-300 min-h-[20px]"></div></section>';
+document.body.insertBefore(main, nav);
+
+const cls = (on) => 'py-2 rounded-xl flex flex-col items-center justify-center ' + (on ? 'text-pink-400 bg-pink-500/10 font-bold' : 'text-slate-400 hover:text-slate-200');
+nb.className = cls(false);
+const origSwitch = window.switchTab;
+window.switchTab = function (tab) {
+  origSwitch(tab);
+  const on = tab === 'remote';
+  main.classList.toggle('hidden', !on);
+  nb.className = cls(on);
+  clearInterval(timer); timer = null;
+  if (on) { refresh(); timer = setInterval(refresh, 8000); }
+};
+
+/* ---- 云端读写 ---- */
+const cfg = () => getGhConfig();
+const msg = (t) => { $('rmMsg').textContent = t; };
+async function gist(method, body) {
+  const c = cfg();
+  const r = await fetch('https://api.github.com/gists/' + c.gistId + (method === 'GET' ? '?t=' + Date.now() : ''), {
+    method: method, cache: 'no-store',
+    headers: Object.assign({ Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json' }, body ? { 'Content-Type': 'application/json' } : {}),
+    body: body ? JSON.stringify(body) : undefined
+  });
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+async function refresh() {
+  const c = cfg();
+  if (!c.token || !c.gistId) { $('rmDevs').innerHTML = '<div class="text-sm text-slate-400">请先在「云同步」里填好 Token 和 Gist ID。</div>'; return; }
+  try {
+    const g = await gist('GET');
+    devs = [];
+    Object.keys(g.files).forEach((n) => {
+      if (n.indexOf('remote_dev_') !== 0) return;
+      try { const d = JSON.parse(g.files[n].content); if (Date.now() - d.at < 86400000) devs.push(d); } catch (e) {}
+    });
+    devs.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    render();
+  } catch (e) { msg('⚠️ 刷新失败：' + e.message); }
+}
+
+/* ---- 显示 ---- */
+function render() {
+  const now = Date.now();
+  $('rmDevs').innerHTML = devs.length ? devs.map((d) => {
+    const age = Math.round((now - d.at) / 1000), off = age > 150;
+    const tag = off ? '⚫ 离线' : (d.running ? '🟢 运行中' : '⏸ 已暂停');
+    const a = d.ack ? '<div class="text-xs mt-1 ' + (d.ack.ok ? 'text-emerald-400' : 'text-red-400') + '">最近指令：' + (d.ack.ok ? '✔ ' : '✘ ') + esc(d.ack.msg) + '</div>' : '';
+    return '<div class="bg-slate-950 border border-slate-800 rounded-2xl p-3"><div class="flex justify-between"><b class="text-white">' + esc(d.name) + '</b><span class="text-xs">' + tag + '</span></div>' +
+      '<div class="text-xs text-slate-400 mt-1">方案：' + esc(d.preset || '无') + ' · 手动速度 ' + esc((d.manual || [0, 0]).join('~')) + ' · ' + (age < 90 ? age + ' 秒前' : Math.round(age / 60) + ' 分钟前') + '</div>' +
+      '<div class="text-xs text-slate-300 mt-1 break-all">' + esc(d.status) + '</div>' + a + '</div>';
+  }).join('') : '<div class="text-sm text-slate-400">还没有设备上线。请在每台设备的评论助手面板点「ID」，填好 Gist ID、设备名和 Token。</div>';
+  const to = $('rmTo'), keep = to.value;
+  to.innerHTML = '<option value="all">全部设备</option>' + devs.map((d) => '<option value="' + esc(d.id) + '">' + esc(d.name) + '</option>').join('');
+  if (keep && Array.from(to.options).some((o) => o.value === keep)) to.value = keep;
+  fillPresets();
+}
+function fillPresets() {
+  const t = $('rmTo').value, map = {};
+  devs.filter((d) => t === 'all' || d.id === t).forEach((d) => (d.presets || []).forEach((p) => { (map[p[0]] = map[p[0]] || []); if (map[p[0]].indexOf(p[1]) < 0) map[p[0]].push(p[1]); }));
+  const gs = $('rmGroup'), ps = $('rmPreset'), kg = gs.value, kp = ps.value;
+  gs.innerHTML = Object.keys(map).map((g) => '<option>' + esc(g) + '</option>').join('') || '<option value="">（无方案）</option>';
+  if (kg && map[kg]) gs.value = kg;
+  ps.innerHTML = (map[gs.value] || []).map((p) => '<option>' + esc(p) + '</option>').join('') || '<option value="">（无方案）</option>';
+  if (kp && Array.from(ps.options).some((o) => o.value === kp)) ps.value = kp;
+}
+$('rmTo').onchange = fillPresets;
+$('rmGroup').onchange = () => { const old = $('rmGroup').value; fillPresets(); $('rmGroup').value = old; fillPresets(); };
+$('rmRefresh').onclick = refresh;
+
+/* ---- 发指令 ---- */
+async function send(c, label) {
+  const k = cfg();
+  if (!k.token || !k.gistId) return msg('请先在「云同步」里填好 Token 和 Gist ID。');
+  if (sending) return;
+  sending = true; msg('⏳ 正在发送…');
+  try {
+    const g = await gist('GET');
+    let list = [];
+    try { list = JSON.parse(g.files[CMD].content).cmds || []; } catch (e) {}
+    c.t = Date.now(); c.id = c.t.toString(36) + Math.random().toString(36).slice(2, 5); c.to = $('rmTo').value || 'all';
+    list = list.filter((x) => c.t - x.t < 3600000).concat([c]).slice(-15);
+    const files = {}; files[CMD] = { content: JSON.stringify({ cmds: list }) };
+    await gist('PATCH', { files: files });
+    msg('✔ 已发出：' + label + '（设备约 20 秒内执行，结果会显示在上面的设备卡片里）');
+  } catch (e) { msg('❌ 发送失败：' + e.message); }
+  finally { sending = false; }
+}
+$('rmRun').onclick = () => send({ type: 'run' }, '开始');
+$('rmPause').onclick = () => send({ type: 'pause' }, '暂停');
+$('rmPreBtn').onclick = () => {
+  const g = $('rmGroup').value, n = $('rmPreset').value;
+  if (!n) return msg('没有可选的方案。请先在设备上建好方案。');
+  send({ type: 'preset', group: g, name: n }, '切换到方案「' + n + '」');
+};
+$('rmSpd').onclick = () => {
+  const a = Number($('rmR1').value), b = Number($('rmR2').value);
+  if (!(a > 0)) return msg('请填速度。');
+  if (a > 18 || b > 18) { if (!confirm('速度超过 18 条/分，账号被限制的风险更高，确定吗？')) return; }
+  send({ type: 'speed', r1: a, r2: Math.max(a, b || a) }, '速度 ' + a + '~' + Math.max(a, b || a) + ' 条/分');
+};
+$('rmPull').onclick = () => send({ type: 'pull' }, '同步最新短语');
+})();
+</script>
 </script>
 </body>
 </html>
